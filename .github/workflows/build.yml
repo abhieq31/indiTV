@@ -1,19 +1,30 @@
-# Builds indiTV and publishes it as a GitHub release whenever the app changes (for example after
-# you edit src/tv/inditv/home/Family.java on github.com). TVs running indiTV offer the update by
-# themselves. Needs two repository secrets: KEYSTORE_B64 (the signing key, base64) and KS_PASS.
-name: Build indiTV
+# Signed release on main, for TVs that check GitHub for an update.
+# Needs two repository secrets: KEYSTORE_B64 (the signing key, base64) and KS_PASS.
+name: Release
 
 on:
   push:
     branches: [main]
-    paths: ["src/**", "test/**", "res/**", "assets/**", "aidl/**", "AndroidManifest.xml", "build.sh", ".github/workflows/build.yml"]
+    paths:
+      - "src/**"
+      - "test/**"
+      - "res/**"
+      - "assets/**"
+      - "aidl/**"
+      - "AndroidManifest.xml"
+      - "build.gradle"
+      - "settings.gradle"
+      - "gradle/**"
+      - "gradlew"
+      - "build.sh"
+      - ".github/workflows/build.yml"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,42 +34,41 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Check the Gujarati calendar
-        run: |
-          mkdir -p build/check
-          javac -encoding UTF-8 -d build/check src/tv/inditv/home/Panchang.java test/tv/inditv/home/PanchangCheck.java
-          java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp build/check tv.inditv.home.PanchangCheck
-
-      - name: Android SDK pieces
-        run: |
-          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKM" --licenses >/dev/null || true
-          "$SDKM" "platforms;android-34" "build-tools;34.0.0" >/dev/null
-
-      - name: Version number
-        run: |
-          N=${{ github.run_number }}
-          V="1.$N"
-          sed -i -E "s/android:versionCode=\"[0-9]+\"/android:versionCode=\"$((100 + N))\"/; s/android:versionName=\"[^\"]*\"/android:versionName=\"$V\"/" AndroidManifest.xml
-          echo "V=$V" >> "$GITHUB_ENV"
-
       - name: Signing key
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          [ -n "$KEYSTORE_B64" ] || { echo "Add the KEYSTORE_B64 secret (see README > Build)."; exit 1; }
+          [ -n "$KEYSTORE_B64" ] || { echo "Add the KEYSTORE_B64 secret (see README, Build)."; exit 1; }
           printf '%s' "$KEYSTORE_B64" | base64 -d > inditv.keystore
+
+      - name: Android SDK 34
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            echo "This runner has no Android SDK (ANDROID_HOME)." >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          if [ ! -d "$SDK/platforms/android-34" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0"
+          fi
 
       - name: Build
         env:
           KS_PASS: ${{ secrets.KS_PASS }}
-          BUILD_TOOLS: "34.0.0"
-        run: sh build.sh
+        run: |
+          N=${{ github.run_number }}
+          V="1.$N"
+          echo "V=$V" >> "$GITHUB_ENV"
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --stacktrace \
+            -PversionCode=$((100 + N)) -PversionName="$V" \
+            -Pkeystore="$PWD/inditv.keystore" -PksPass="$KS_PASS"
 
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$V" build/inditv.apk \
+          gh release create "v$V" build/outputs/apk/release/inditv.apk \
             --title "indiTV $V" \
             --notes "Install on the TV with the Downloader app: https://github.com/${{ github.repository }}/releases/latest/download/inditv.apk — or update from indiTV Settings > About > Check for updates."

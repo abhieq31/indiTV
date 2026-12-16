@@ -212,7 +212,15 @@ final class Family {
      */
     static final String[] HOLIDAYS = {};
 
-    /** Weekdays get the simple home (elders); weekends and holidays add the young ones' row. */
+    /**
+     * Weekdays stay on the day's row, Favourites and Apps. Weekends and holidays open the other
+     * rows. {@code preferenceOn} is indiTV Settings > Simple home.
+     */
+    static boolean simpleHome(boolean preferenceOn, boolean everyoneHome) {
+        return preferenceOn && !everyoneHome;
+    }
+
+    /** Weekdays get the simple home (elders); weekends and holidays open the other rows. */
     static boolean everyoneHome(Context c) {
         Calendar now = Calendar.getInstance();
         int d = now.get(Calendar.DAY_OF_WEEK);
@@ -377,6 +385,18 @@ final class Family {
         return ""; // a calm heading: just the greeting
     }
 
+    /** The part of the day's pool. On a weekend or festival night the young ones' cards join it. */
+    static List<Card> poolFor(int slot, boolean everyoneHome) {
+        List<Card> pool = new ArrayList<>();
+        if (slot < 0 || slot >= DAY.length) return pool;
+        for (Card k : DAY[slot].cards) if (!pool.contains(k)) pool.add(k);
+        if (slot == 3 && everyoneHome) {
+            for (Card k : WEEKEND) if (!pool.contains(k)) pool.add(k);
+            if (!pool.contains(NAVAL)) pool.add(NAVAL);
+        }
+        return pool;
+    }
+
     /** The part of the day it is now ("Aarti time"). */
     static String slotName() {
         int m = minuteOfDay();
@@ -388,11 +408,8 @@ final class Family {
     static List<Card> cardsNow(Context c) {
         int m = minuteOfDay();
         int at = slotIndex();
-        List<Card> pool = new ArrayList<>();
-        if (at >= 0) for (Card k : DAY[at].cards) if (!pool.contains(k)) pool.add(k);
+        List<Card> pool = poolFor(at, everyoneHome(c));
         Calendar now = Calendar.getInstance();
-        int dow = now.get(Calendar.DAY_OF_WEEK);
-        if (at == 3 && (dow == Calendar.SATURDAY || dow == Calendar.SUNDAY)) pool.add(NAVAL);
 
         List<Card> out = new ArrayList<>();
         // The set moments come first while they are on: the 7 PM aarti, the 8:30 PM news.
@@ -467,8 +484,10 @@ final class Family {
             return new Intent("com.android.tv.action.VIEW_INPUTS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         }
         for (String pkg : card.apps) {
-            if (pkg.equals("com.netflix.ninja") && !card.query.isEmpty() || pm.getLaunchIntentForPackage(pkg) == null
-                    && pm.getLeanbackLaunchIntentForPackage(pkg) == null) continue;
+            boolean searchInstead = pkg.equals("com.netflix.ninja") && !card.query.isEmpty();
+            boolean missing = pm.getLaunchIntentForPackage(pkg) == null
+                    && pm.getLeanbackLaunchIntentForPackage(pkg) == null;
+            if (searchInstead || missing) continue;
             Intent i = pm.getLeanbackLaunchIntentForPackage(pkg);
             if (i == null) i = pm.getLaunchIntentForPackage(pkg);
             return i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
