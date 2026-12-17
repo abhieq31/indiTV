@@ -25,7 +25,6 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -78,12 +77,8 @@ public class HomeActivity extends Activity {
     private static final String[] LIVE_TV_APPS = {
             "com.tcl.tv", "com.mediatek.wwtv.tvcenter", "com.sony.dtv.tvx", "org.droidtv.playtv",
             "com.hisense.tv.live", "com.google.android.tv"};
-    /** Makers' free-channel apps; the first one installed gets a tab of its own. */
-    private static final String[] CHANNEL_APPS = {
-            "com.tcl.waterfall.overseas", "com.tcl.channelplus", "com.sony.dtv.channels",
-            "com.xiaomi.mitv.channels"};
     private static final String NETFLIX = "com.netflix.ninja";
-    /** Live TV app found on this TV ("" if none), set when the top bar is built. */
+    /** Live TV app found on this TV ("" if none), set when the app list loads. */
     private String liveTv = "";
     /** First-run Favourites: whichever of these are installed, in this order. */
     private static final String[][] DEFAULT_DOCK = Family.DOCK; // see Family.java
@@ -119,7 +114,7 @@ public class HomeActivity extends Activity {
     private ScrollView scroller;
     private HorizontalScrollView dockScroll;
     private LinearLayout dockRow, grid, overlayGrid, topBar;
-    private Section nowSec, weekendSec, upNextSec, recentSec, recoSec, dockSec, inputsSec;
+    private Section nowSec, upNextSec, recentSec, recoSec, dockSec, inputsSec;
     /** What the Right now row shows, so it is only rebuilt when the part of the day changes. */
     private String nowShown = "";
     private final Runnable nowTick = new Runnable() {
@@ -358,20 +353,12 @@ public class HomeActivity extends Activity {
         settings.close();
         if (editKey != null) exitEdit();
         if (overlayId != null) closeFolder();
-        if (searchOpen) closeSearch();
         goHome();
     }
 
     @Override public void onBackPressed() {
         if (settings.isOpen()) settings.back();
         else if (editKey != null) exitEdit();
-        else if (searchOpen && searchField.hasFocus() && !searchField.getText().toString().trim().isEmpty()) {
-            // First Back after typing leaves the text box for the results, like Apple TV.
-            hideKeyboard();
-            View first = searchActions.getChildAt(0);
-            if (first != null) first.requestFocus();
-        }
-        else if (searchOpen) closeSearch();
         else if (overlayId != null) closeFolder();
         else goHome();
     }
@@ -397,6 +384,9 @@ public class HomeActivity extends Activity {
                 if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_HOME) return super.dispatchKeyEvent(e);
                 return settings.handleKey(e) || super.dispatchKeyEvent(e);
             }
+            if (editKey == null && overlayId == null && inTopBar(getCurrentFocus())) {
+                if (moveTopBar(k)) return true;
+            }
             if (editKey == null && (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT)
                     && upNextViews != null && getCurrentFocus() == upNextViews.tile) {
                 if (upNext.size() > 1) {
@@ -407,7 +397,7 @@ public class HomeActivity extends Activity {
             }
             if (editKey == null && (k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT)
                     && keepInRow(k == KeyEvent.KEYCODE_DPAD_RIGHT)) return true;
-            if (editKey == null && !searchOpen && overlayId == null
+            if (editKey == null && overlayId == null
                     && (k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN)
                     && stepRow(k == KeyEvent.KEYCODE_DPAD_UP)) return true;
             if (editKey != null) {
@@ -470,15 +460,116 @@ public class HomeActivity extends Activity {
         return true;
     }
 
-    /** True on weekdays (not holidays) while Simple home on weekdays is on. */
+    /** True on weekdays that are not holidays, while Simple home is on. */
     private boolean simpleNow() {
-        return getSharedPreferences("haven", MODE_PRIVATE).getBoolean("simpleWeekdays", true);
+        boolean on = getSharedPreferences("haven", MODE_PRIVATE).getBoolean("simpleWeekdays", true);
+        return Family.simpleHome(on, Family.everyoneHome(this));
+    }
+
+    /** The two top buttons, left to right. */
+    private List<View> topTabs() {
+        List<View> out = new ArrayList<>();
+        if (topBar == null) return out;
+        collectFocusables(topBar, out);
+        return out;
+    }
+
+    private static void collectFocusables(View v, List<View> out) {
+        if (v.getVisibility() != View.VISIBLE) return;
+        if (v.isFocusable()) out.add(v);
+        else if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectFocusables(g.getChildAt(i), out);
+        }
+    }
+
+    private boolean inTopBar(View v) {
+        while (v != null) {
+            if (v == topBar) return true;
+            Object p = v.getParent();
+            v = p instanceof View ? (View) p : null;
+        }
+        return false;
+    }
+
+    /**
+     * Home and Tata Play stay a pair: Left/Right move between them and stop at the ends,
+     * Down lands on the nearest card, Up nudges in place.
+     */
+    private boolean moveTopBar(int key) {
+        View f = getCurrentFocus();
+        if (f == null) return false;
+        if (key == KeyEvent.KEYCODE_DPAD_UP) {
+            Ui.bounce(f, key);
+            return true;
+        }
+        if (key == KeyEvent.KEYCODE_DPAD_DOWN) {
+            if (!focusFirstRow(f)) Ui.bounce(f, key);
+            return true;
+        }
+        if (key != KeyEvent.KEYCODE_DPAD_LEFT && key != KeyEvent.KEYCODE_DPAD_RIGHT) return false;
+        List<View> tabs = topTabs();
+        int i = tabs.indexOf(f);
+        if (i < 0) return false;
+        int j = i + (key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+        if (j < 0 || j >= tabs.size()) {
+            Ui.bounce(f, key);
+            return true;
+        }
+        tabs.get(j).requestFocus();
+        return true;
+    }
+
+    /** Up from the first row: the top button nearest the card, not always Home. */
+    private void focusNearestTab(View from) {
+        View best = nearestOf(topTabs(), centerX(from));
+        if (best != null) best.requestFocus();
+        else Ui.bounce(from, KeyEvent.KEYCODE_DPAD_UP);
+    }
+
+    /** Down from the top bar: the nearest card on the first row that has any. */
+    private boolean focusFirstRow(View from) {
+        List<LinearLayout> rows = homeRows();
+        if (rows.isEmpty()) return false;
+        View best = nearestTile(rows.get(0), centerX(from));
+        if (best == null) return false;
+        best.requestFocus();
+        return true;
+    }
+
+    private static int centerX(View v) {
+        int[] at = new int[2];
+        v.getLocationOnScreen(at);
+        return at[0] + Math.max(v.getWidth(), 1) / 2;
+    }
+
+    private static View nearestOf(List<View> views, int cx) {
+        View best = null;
+        int bestD = Integer.MAX_VALUE;
+        for (View v : views) {
+            int d = Math.abs(centerX(v) - cx);
+            if (d < bestD) { bestD = d; best = v; }
+        }
+        return best;
+    }
+
+    private static View nearestTile(LinearLayout row, int cx) {
+        View best = null;
+        int bestD = Integer.MAX_VALUE;
+        for (int n = 0; n < row.getChildCount(); n++) {
+            View c = row.getChildAt(n);
+            View t = c instanceof ViewGroup ? firstTile((ViewGroup) c) : (c.isFocusable() ? c : null);
+            if (t == null) continue;
+            int d = Math.abs(centerX(t) - cx);
+            if (d < bestD) { bestD = d; best = t; }
+        }
+        return best;
     }
 
     /** Every row of Home, top to bottom: the visible sections, then each row of the app grid. */
     private List<LinearLayout> homeRows() {
         List<LinearLayout> rows = new ArrayList<>();
-        for (Section s : new Section[]{nowSec, weekendSec, upNextSec, recoSec, recentSec, dockSec, inputsSec}) {
+        for (Section s : new Section[]{nowSec, upNextSec, recoSec, recentSec, dockSec, inputsSec}) {
             if (s.box.getVisibility() == View.VISIBLE && s.row.getChildCount() > 0) rows.add(s.row);
         }
         if (appsShown) for (int i = 0; i < grid.getChildCount(); i++) rows.add((LinearLayout) grid.getChildAt(i));
@@ -499,28 +590,14 @@ public class HomeActivity extends Activity {
         if (i < 0) return false;
         int j = i + (up ? -1 : 1);
         if (j < 0) {
-            View tab = topBar.findViewWithTag("tab:search");
-            if (tab != null) tab.requestFocus();
+            focusNearestTab(f);
             return true;
         }
         if (j >= rows.size()) {
             Ui.bounce(f, KeyEvent.KEYCODE_DPAD_DOWN); // last row
             return true;
         }
-        int[] at = new int[2];
-        f.getLocationOnScreen(at);
-        int cx = at[0] + f.getWidth() / 2;
-        LinearLayout target = rows.get(j);
-        View best = null;
-        int bestD = Integer.MAX_VALUE;
-        for (int n = 0; n < target.getChildCount(); n++) {
-            View c = target.getChildAt(n);
-            View t = c instanceof ViewGroup ? firstTile((ViewGroup) c) : null;
-            if (t == null) continue;
-            t.getLocationOnScreen(at);
-            int d = Math.abs(at[0] + t.getWidth() / 2 - cx);
-            if (d < bestD) { bestD = d; best = t; }
-        }
+        View best = nearestTile(rows.get(j), centerX(f));
         if (best != null) best.requestFocus();
         return true;
     }
@@ -613,7 +690,7 @@ public class HomeActivity extends Activity {
         hideApps();
         scroller.smoothScrollTo(0, 0);
         View first = null;
-        for (Section s : new Section[]{nowSec, weekendSec, upNextSec, recoSec, recentSec, dockSec, inputsSec}) {
+        for (Section s : new Section[]{nowSec, upNextSec, recoSec, recentSec, dockSec, inputsSec}) {
             s.scroll.smoothScrollTo(0, 0);
             if (first == null && s.box.getVisibility() == View.VISIBLE) first = firstTile(s.row);
         }
@@ -668,7 +745,6 @@ public class HomeActivity extends Activity {
         // Up next: one glass card for what you were watching (in place of a Continue watching row).
         nowSec = new Section("Right now");
         nowSec.title.setTextSize(20); // the elders' row: a little larger
-        weekendSec = new Section("Weekend · everyone's home");
         upNextSec = new Section(null);
         recentSec = new Section("Recent");
         recoSec = new Section("Top picks for you");
@@ -676,11 +752,11 @@ public class HomeActivity extends Activity {
         inputsSec = new Section("Inputs");
         dockRow = dockSec.row;
         dockScroll = dockSec.scroll;
-        for (Section s : new Section[]{nowSec, weekendSec, upNextSec, recoSec, recentSec, dockSec, inputsSec}) {
+        for (Section s : new Section[]{nowSec, upNextSec, recoSec, recentSec, dockSec, inputsSec}) {
             if (s != dockSec) s.box.setVisibility(View.GONE);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
             // Cards keep room below for a name that only shows on focus; tuck the next row up into it.
-            if (s != upNextSec && s != nowSec && s != weekendSec) lp.bottomMargin = -dp(20);
+            if (s != upNextSec && s != nowSec) lp.bottomMargin = -dp(20);
             content.addView(s.box, lp);
         }
 
@@ -791,7 +867,6 @@ public class HomeActivity extends Activity {
         hlp.bottomMargin = dp(14);
         root.addView(hint, hlp);
 
-        buildSearchOverlay();
         settings = new SettingsPanel(this, this::settingsModel, this::onSettingsClosed);
         root.addView(settings.view, match());
         setContentView(root);
@@ -872,6 +947,8 @@ public class HomeActivity extends Activity {
         Timing.mark("apps loaded");
         entries.clear();
         entries.putAll(map);
+        liveTv = "";
+        for (String p : LIVE_TV_APPS) if (launchIntent(p) != null) { liveTv = p; break; }
         if (!getSharedPreferences("haven", MODE_PRIVATE).getBoolean("hidCrunchyroll", false)
                 && entries.containsKey("com.crunchyroll.crunchyroid")) {
             store.hidden.add("com.crunchyroll.crunchyroid");
@@ -1213,9 +1290,9 @@ public class HomeActivity extends Activity {
             loadContinue();
             return; // rebuild() calls fillNow() again
         }
-        fillWeekend();
         View f = getCurrentFocus();
         boolean hadFocus = f != null && f.getTag() instanceof String && ((String) f.getTag()).startsWith("now:");
+        String kept = hadFocus ? (String) f.getTag() : null;
         nowSec.row.removeAllViews();
         String head = Family.headline();
         if (nowSec.title != null) {
@@ -1233,8 +1310,15 @@ public class HomeActivity extends Activity {
         showTithi();
         // Only this part of the day's cards, each a real video (YouTube itself is in Favourites below).
         List<Family.Card> picks = Family.cardsNow(this);
-        for (Family.Card c : picks) nowSec.add(nowCell(c, c == Family.discover, true));
+        for (Family.Card c : picks) nowSec.add(nowCell(c, c == Family.discover));
         nowSec.box.setVisibility(View.VISIBLE);
+        if (kept != null) {
+            View again = nowSec.row.findViewWithTag(kept);
+            if (again != null) {
+                again.requestFocus();
+                return;
+            }
+        }
         if (hadFocus || !userMoved) goHome();
     }
 
@@ -1287,24 +1371,12 @@ public class HomeActivity extends Activity {
         }
     }
 
-    /** Weekends and holidays: the young ones' row (Attack on Titan, Shorts, Netflix, a family movie). */
-    private void fillWeekend() {
-        weekendSec.row.removeAllViews();
-        if (simpleNow() || !rowOn(ROW_NOW)) {
-            weekendSec.box.setVisibility(View.GONE);
-            return;
-        }
-        // The young ones' card joins Right now on weekends; no second row of app logos.
-        weekendSec.box.setVisibility(View.GONE);
-    }
-
     /**
-     * A family card with its original artwork: the video's own YouTube thumbnail, or the app's or
-     * input's own banner, with its name underneath. {@code big}: the elders' row, larger.
+     * A family card: the video's own YouTube thumbnail, or the app's banner, with its name underneath.
      */
-    private View nowCell(Family.Card card, boolean isNow, boolean big) {
-        final int w = big ? 240 : 192, h = big ? 135 : 108;
-        final Section sec = big ? nowSec : weekendSec;
+    private View nowCell(Family.Card card, boolean isNow) {
+        final int w = 240, h = 135;
+        final Section sec = nowSec;
         LinearLayout cell = column();
         cell.setGravity(Gravity.START);
         cell.setClipChildren(false);
@@ -1344,9 +1416,9 @@ public class HomeActivity extends Activity {
                     android.widget.ImageView icon = new android.widget.ImageView(this);
                     icon.setImageResource(R.drawable.ic_tab_tv);
                     icon.setColorFilter(0xF2FFFFFF);
-                    mid.addView(icon, new LinearLayout.LayoutParams(dp(big ? 40 : 32), dp(big ? 40 : 32)));
+                    mid.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
                 }
-                TextView t = Ui.text(this, card.hdmi > 0 ? "HDMI " + card.hdmi : card.title, big ? 17 : 14, Ui.medium);
+                TextView t = Ui.text(this, card.hdmi > 0 ? "HDMI " + card.hdmi : card.title, 17, Ui.medium);
                 if (!card.channel.isEmpty()) mid.setTag("placeholder");
                 t.setGravity(Gravity.CENTER);
                 LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-2, -2);
@@ -1373,23 +1445,15 @@ public class HomeActivity extends Activity {
         }
         Ui.addGloss(tile, w, h);
         cell.addView(tile, new LinearLayout.LayoutParams(dp(w), dp(h)));
-        // Always-visible name and source, so everyone can read what each card is.
-        TextView name = Ui.text(this, card.title, big ? 15 : 13, Ui.semibold);
+        // One line under the card: the name. Who and where stay in Family.java.
+        TextView name = Ui.text(this, card.title, 15, Ui.semibold);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
         name.setMaxWidth(dp(w));
-        TextView from = Ui.text(this, card.subtitle, big ? 12 : 11, Ui.regular);
-        from.setTextColor(0xB3FFFFFF);
-        from.setSingleLine(true);
-        from.setEllipsize(TextUtils.TruncateAt.END);
-        from.setMaxWidth(dp(w));
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-2, -2);
         nlp.topMargin = dp(10);
         nlp.leftMargin = dp(2);
         cell.addView(name, nlp);
-        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-2, -2);
-        flp.leftMargin = dp(2);
-        // One line per card: the name. (Who and where are in Family.java, not on the screen.)
         final FrameLayout t0 = tile;
         tile.setOnFocusChangeListener((v, has) -> {
             Ui.focus(t0, has, 1.08f);
@@ -2005,7 +2069,6 @@ public class HomeActivity extends Activity {
 
     // ---------------------------------------------------------------- top bar
 
-    /** Account, search, Home, Live TV, Inputs and settings, Google TV-style. */
     /** Just two buttons: Home, and Tata Play (the set-top box on HDMI 1). Settings is the last tile in Apps. */
     private LinearLayout buildTopBar() {
         LinearLayout bar = row();
@@ -2019,67 +2082,22 @@ public class HomeActivity extends Activity {
         tabs.setBackground(new GlassDrawable(tabs, -1, 0x14FFFFFF, 0.8f));
         tabs.setPadding(dp(3), dp(3), dp(3), dp(3));
         View home = tab(R.drawable.ic_tab_home, "Home", "Home", this::goHome, true);
-        home.setTag("tab:search"); // where Up from the first row lands
+        home.setTag("tab:home");
         tabs.addView(home);
-        tabs.addView(tab(R.drawable.ic_tab_tv, "Tata Play", "Tata Play (HDMI 1)", () -> {
+        View tata = tab(R.drawable.ic_tab_tv, "Tata Play", "Tata Play (HDMI 1)", () -> {
             Intent i = Family.intent(this, Family.NEWS);
             try {
                 if (i != null) startActivity(i);
             } catch (Exception ex) {
                 Toast.makeText(this, "Couldn't open HDMI 1", Toast.LENGTH_SHORT).show();
             }
-        }, false));
+        }, false);
+        tata.setTag("tab:tata");
+        tabs.addView(tata);
         bar.addView(tabs, new LinearLayout.LayoutParams(-2, -2));
         return bar;
     }
 
-    /** indiTV setting: the app the Free TV tab opens ("" for the TV maker's, "none" for no tab). */
-    private static final String FREE_TV = "freeTvApp";
-
-    /** The TV maker's free-channel app, or null if this TV has none. */
-    private String makerFreeTv() {
-        for (String p : CHANNEL_APPS) if (launchIntent(p) != null) return p;
-        return null;
-    }
-
-    /** The package Free TV opens, or null for no Free TV tab. */
-    private String freeTvApp() {
-        String chosen = getSharedPreferences("haven", MODE_PRIVATE).getString(FREE_TV, "");
-        if ("none".equals(chosen)) return null;
-        if (!chosen.isEmpty() && launchIntent(chosen) != null) return chosen;
-        return makerFreeTv();
-    }
-
-    /** Hold OK on Free TV (or Settings > Home screen): wire any app to it, or go back to the TV maker's. */
-    private void chooseFreeTv() {
-        android.content.SharedPreferences prefs = getSharedPreferences("haven", MODE_PRIVATE);
-        String chosen = prefs.getString(FREE_TV, "");
-        String maker = makerFreeTv();
-        List<String> names = new ArrayList<>(), pkgs = new ArrayList<>();
-        names.add((chosen.isEmpty() ? "✓  " : "") + (maker != null ? "TV maker's app (" + appLabel(maker) + ")" : "TV maker's app (none on this TV)"));
-        pkgs.add("");
-        names.add(("none".equals(chosen) ? "✓  " : "") + "Don't show Free TV");
-        pkgs.add("none");
-        List<Apps.Entry> apps = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        for (Apps.Entry e : entries.values()) {
-            if (e.pkg == null || e.key.startsWith("input:") || e.pkg.equals(getPackageName()) || !seen.add(e.pkg)) continue;
-            apps.add(e);
-        }
-        java.util.Collections.sort(apps, (a, b) -> labelOf(a.key).compareToIgnoreCase(labelOf(b.key)));
-        for (Apps.Entry e : apps) {
-            names.add((e.pkg.equals(chosen) ? "✓  " : "") + labelOf(e.key));
-            pkgs.add(e.pkg);
-        }
-        new GlassDialog(this)
-                .setTitle("Free TV opens")
-                .setItems(names.toArray(new String[0]), (d, which) -> {
-                    if (pkgs.get(which).equals(chosen)) return;
-                    prefs.edit().putString(FREE_TV, pkgs.get(which)).apply();
-                    recreate(); // rebuilds the top bar with the new app
-                })
-                .show();
-    }
 
     /** Live TV on the port the TV box is on (see {@link Inputs#liveTvPort}), else the TV's Live TV app. */
     private void openLiveTv(Intent app) {
@@ -2139,282 +2157,6 @@ public class HomeActivity extends Activity {
         Intent i = getPackageManager().getLeanbackLaunchIntentForPackage(pkg);
         if (i == null) i = getPackageManager().getLaunchIntentForPackage(pkg);
         return i != null ? i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) : null;
-    }
-
-    private String appLabel(String pkg) {
-        try {
-            return String.valueOf(getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg, 0)));
-        } catch (Exception e) {
-            return "Free TV";
-        }
-    }
-
-    /** Letter badge set in indiTV Settings (Google hides the account name from other apps), else an icon. */
-    private View accountButton() {
-        String letter = store.accountLetter.isEmpty() ? null : store.accountLetter;
-        return circleButton(R.drawable.ic_tab_person, letter, "Account", () -> {
-            // Google's "Accounts and Profiles" page, named directly: the generic sync action
-            // matches two Settings screens on this TV and shows a chooser.
-            try {
-                startActivity(new Intent().setClassName("com.android.tv.settings",
-                        "com.google.android.tv.settings.AccountActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (Exception ex) {
-                startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            }
-        });
-    }
-
-    // ---------------------------------------------------------------- search
-
-    private static final int VOICE_REQUEST = 41;
-    private FrameLayout searchOverlay;
-    private EditText searchField;
-    private TextView searchHint;
-    private Section searchAppsSec;
-    private LinearLayout searchActions;
-    private boolean searchOpen;
-
-    /**
-     * Apple TV / Google TV-style search screen: a large search bar with a dictation mic, apps that
-     * match as you type, and buttons to search every installed app (Google TV) or YouTube.
-     */
-    private void buildSearchOverlay() {
-        searchOverlay = new FrameLayout(this);
-        // Frosted: the blurred wallpaper under a dark tint, like tvOS search.
-        searchOverlay.setBackground(new GlassDrawable(searchOverlay, 0, 0xC70E1014, 0f));
-        searchOverlay.setVisibility(View.GONE);
-        LinearLayout col = column();
-        col.setPadding(0, dp(64), 0, 0);
-
-        LinearLayout bar = row();
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackground(new GlassDrawable(bar, -1, 0x1AFFFFFF, 1f));
-        bar.setPadding(dp(22), 0, dp(8), 0);
-        android.widget.ImageView glass = new android.widget.ImageView(this);
-        glass.setImageResource(R.drawable.ic_tab_search);
-        glass.setAlpha(0.7f);
-        bar.addView(glass, new LinearLayout.LayoutParams(dp(24), dp(24)));
-        searchField = new EditText(this);
-        searchField.setSingleLine(true);
-        searchField.setBackground(null);
-        searchField.setHint("Search apps, movies, shows and YouTube");
-        searchField.setHintTextColor(0x99FFFFFF);
-        searchField.setTextColor(Color.WHITE);
-        searchField.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        searchField.setTypeface(Ui.regular);
-        searchField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
-        searchField.setPadding(dp(14), 0, dp(14), 0);
-        bar.addView(searchField, new LinearLayout.LayoutParams(0, dp(60), 1f));
-        // Dictation into indiTV's own search, not the remote's assistant (Gemini on newer Google TV).
-        View mic = circleButton(R.drawable.ic_tab_mic, null, "Voice search", this::startVoice);
-        bar.addView(mic, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, dp(60));
-        blp.leftMargin = blp.rightMargin = dp(SIDE);
-        col.addView(bar, blp);
-
-        searchHint = Ui.text(this, "Press OK to type, or choose the mic to speak", 13, Ui.regular);
-        searchHint.setAlpha(0.6f);
-        searchHint.setPadding(dp(SIDE + 22), dp(10), dp(SIDE), 0);
-        col.addView(searchHint);
-
-        searchActions = row();
-        searchActions.setPadding(dp(SIDE), dp(26), dp(SIDE), 0);
-        col.addView(searchActions);
-
-        searchAppsSec = new Section("Apps");
-        searchAppsSec.pinned = true;
-        searchAppsSec.box.setVisibility(View.GONE);
-        col.addView(searchAppsSec.box);
-
-        searchOverlay.addView(col, new FrameLayout.LayoutParams(-1, -2));
-        root.addView(searchOverlay, match());
-
-        searchField.addTextChangedListener(new android.text.TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
-            @Override public void afterTextChanged(android.text.Editable s) { updateSearch(); }
-        });
-        searchField.setOnEditorActionListener((v, action, ev) -> {
-            hideKeyboard();
-            View first = searchActions.getChildAt(0);
-            if (first != null) first.requestFocus();
-            return true;
-        });
-    }
-
-    private void openSearch(String query) {
-        searchOpen = true;
-        scroller.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        topBar.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        searchOverlay.setAlpha(0f);
-        searchOverlay.setVisibility(View.VISIBLE);
-        searchOverlay.animate().alpha(1f).setDuration(200).start();
-        searchField.setText(query);
-        searchField.setSelection(searchField.getText().length());
-        updateSearch();
-        View first = query.isEmpty() ? null : searchActions.getChildAt(0);
-        if (first != null) first.requestFocus();
-        else searchField.requestFocus();
-    }
-
-    private void closeSearch() {
-        searchOpen = false;
-        hideKeyboard();
-        searchOverlay.setVisibility(View.GONE);
-        scroller.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-        topBar.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-        root.post(() -> {
-            View t = topBar.findViewWithTag("tab:search");
-            if (t != null) t.requestFocus();
-        });
-    }
-
-    private void hideKeyboard() {
-        android.view.inputmethod.InputMethodManager imm =
-                getSystemService(android.view.inputmethod.InputMethodManager.class);
-        if (imm != null) imm.hideSoftInputFromWindow(searchField.getWindowToken(), 0);
-    }
-
-    /** Rebuilds the search buttons and the matching-apps row for the current text. */
-    private void updateSearch() {
-        String q = searchField.getText().toString().trim();
-        searchActions.removeAllViews();
-        searchHint.setVisibility(q.isEmpty() ? View.VISIBLE : View.GONE);
-        searchAppsSec.row.removeAllViews();
-        if (!q.isEmpty()) {
-            searchActions.addView(actionPill(R.drawable.ic_tab_search, "Search all your apps", () -> {
-                closeSearch();
-                searchApps(q);
-            }));
-            searchActions.addView(actionPill(R.drawable.ic_tab_play, "Search YouTube", () -> {
-                closeSearch();
-                searchYouTube(q);
-            }));
-            String lq = q.toLowerCase(java.util.Locale.ROOT);
-            for (Apps.Entry e : entries.values()) {
-                if (Apps.HAVEN_SETTINGS.equals(e.key)) continue;
-                if (!labelOf(e.key).toLowerCase(java.util.Locale.ROOT).contains(lq)) continue;
-                searchAppsSec.add(rowCell(e, searchAppsSec, "search:"));
-                if (searchAppsSec.row.getChildCount() == 10) break;
-            }
-        }
-        searchAppsSec.box.setVisibility(searchAppsSec.row.getChildCount() > 0 ? View.VISIBLE : View.GONE);
-    }
-
-    private View actionPill(int icon, String label, Runnable action) {
-        View p = tab(icon, label, label, action, false);
-        GradientDrawable bg = (GradientDrawable) p.getBackground();
-        bg.setColor(Color.WHITE);
-        GlassDrawable glass = new GlassDrawable(p, -1, 0x1AFFFFFF, 0.9f);
-        p.setBackground(glass);
-        android.widget.ImageView iv = (android.widget.ImageView) ((ViewGroup) p).getChildAt(0);
-        TextView tv = (TextView) ((ViewGroup) p).getChildAt(1);
-        p.setOnFocusChangeListener((v, has) -> {
-            v.setBackground(has ? bg : glass);
-            int fg = has ? 0xFF15171A : Color.WHITE;
-            iv.setImageTintList(android.content.res.ColorStateList.valueOf(fg));
-            tv.setTextColor(fg);
-            if (has) tick();
-        });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(44));
-        lp.rightMargin = dp(16);
-        p.setLayoutParams(lp);
-        return p;
-    }
-
-    /** Google's speech recogniser; what's said fills the search screen. */
-    private void startVoice() {
-        Intent i = new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                        android.speech.RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
-                .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Search for a movie, show, app or video");
-        // Google's TV speech input (the remote's mic), named directly: two apps claim this action.
-        Intent google = new Intent(i).setClassName("com.google.android.katniss",
-                "com.google.android.apps.tvsearch.voice.voiceinput.VoiceInputActivity");
-        try {
-            startActivityForResult(google, VOICE_REQUEST);
-        } catch (Exception ex) {
-            try {
-                startActivityForResult(new Intent(i).setPackage("com.google.android.katniss"), VOICE_REQUEST);
-            } catch (Exception ex1) { try {
-                startActivityForResult(i, VOICE_REQUEST);
-            } catch (Exception ex2) {
-                searchApps(""); // fall back to Google TV's own voice search
-            } }
-        }
-    }
-
-    @Override protected void onActivityResult(int request, int result, Intent data) {
-        super.onActivityResult(request, result, data);
-        if (request != VOICE_REQUEST || result != RESULT_OK || data == null) return;
-        java.util.ArrayList<String> said = data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
-        if (said != null && !said.isEmpty()) openSearch(said.get(0));
-    }
-
-    private void searchApps(String q) {
-        Intent i = new Intent("android.search.action.GLOBAL_SEARCH").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        if (!q.isEmpty()) i.putExtra(android.app.SearchManager.QUERY, q);
-        try {
-            startActivity(i);
-        } catch (Exception ex) {
-            if (!q.isEmpty()) searchYouTube(q);
-            else Toast.makeText(this, "Search isn't available", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void searchYouTube(String q) {
-        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q)))
-                .setPackage("com.google.android.youtube.tv").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            startActivity(i);
-            store.noteLaunch("com.google.android.youtube.tv");
-        } catch (Exception ex) {
-            Toast.makeText(this, "YouTube isn't installed", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    /** Round button: a letter badge when {@code letter} is set, otherwise an icon. */
-    private View circleButton(int icon, String letter, String desc, Runnable action) {
-        FrameLayout b = new FrameLayout(this);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(letter != null ? 0xFFC9A27E : Color.WHITE);
-        GlassDrawable glass = new GlassDrawable(b, -1, 0x14FFFFFF, 0.8f);
-        b.setBackground(letter != null ? bg : glass);
-        b.setFocusable(true);
-        b.setClickable(true);
-        b.setContentDescription(desc);
-        View inner;
-        if (letter != null) {
-            TextView t = Ui.text(this, letter, 15, Ui.semibold);
-            t.setShadowLayer(0, 0, 0, 0);
-            t.setTextColor(0xFF4A2E14);
-            t.setGravity(Gravity.CENTER);
-            inner = t;
-            b.addView(t, match());
-        } else {
-            android.widget.ImageView iv = new android.widget.ImageView(this);
-            iv.setImageResource(icon);
-            iv.setImageTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
-            inner = iv;
-            b.addView(iv, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
-        }
-        b.setOnFocusChangeListener((v, has) -> {
-            bg.setStroke(has ? dp(2) : 0, Color.WHITE);
-            if (letter == null) v.setBackground(has ? bg : glass);
-            if (inner instanceof android.widget.ImageView) {
-                ((android.widget.ImageView) inner).setImageTintList(
-                        android.content.res.ColorStateList.valueOf(has ? 0xFF15171A : Color.WHITE));
-            }
-            b.animate().scaleX(has ? 1.12f : 1f).scaleY(has ? 1.12f : 1f).setDuration(160).start();
-            if (has) {
-                tick();
-                followInDock(null);
-            }
-        });
-        b.setOnClickListener(v -> action.run());
-        b.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
-        return b;
     }
 
     /** A pill tab; {@code selected} marks the page you're on (Home). */
@@ -2935,8 +2677,7 @@ public class HomeActivity extends Activity {
                 {ROW_UPNEXT, "Up next", "The show or film you were watching"},
                 {ROW_PICKS, "Top picks", "Suggestions from your apps and trending on Netflix"},
                 {ROW_RECENT, "Recent", "Apps you opened lately"},
-                {ROW_FAVOURITES, "Favourites", "Your dock of favourite apps"},
-                {ROW_INPUTS, "Inputs", "HDMI ports and Live TV"}};
+                {ROW_FAVOURITES, "Favourites", "Your dock of favourite apps"}};
         for (String[] r : rows) {
             home.add(SettingsPanel.toggle("Show " + r[1], r[2], () -> rowOn(r[0]), () -> {
                 if (!store.hiddenRows.remove(r[0])) store.hiddenRows.add(r[0]);
@@ -2947,7 +2688,7 @@ public class HomeActivity extends Activity {
             }));
         }
         android.content.SharedPreferences fp = getSharedPreferences("haven", MODE_PRIVATE);
-        home.add(SettingsPanel.toggle("Simple home", "Only the day's videos, Favourites and Apps",
+        home.add(SettingsPanel.toggle("Simple home", "Weekdays: the day's videos, Favourites and Apps. Weekends and holidays keep the other rows",
                 () -> fp.getBoolean("simpleWeekdays", true), () -> {
                     fp.edit().putBoolean("simpleWeekdays", !fp.getBoolean("simpleWeekdays", true)).apply();
                     rebuild();
@@ -2981,20 +2722,8 @@ public class HomeActivity extends Activity {
                     prefs.edit().putString(IconPacks.PREF, n == 0 ? "" : packs.get(n - 1).pkg).apply();
                     reloadEntries();
                 }));
-        home.add(SettingsPanel.action("Live TV button", "The HDMI port Live TV opens (hold OK on it too)",
+        home.add(SettingsPanel.action("Live TV port", "Which input a Live TV app opens",
                 () -> liveTvValue() + "  ›", () -> chooseLiveTv(!liveTv.isEmpty())));
-        home.add(SettingsPanel.action("Free TV button", "The app the Free TV tab opens (hold OK on it too)", () -> {
-            String pkg = freeTvApp();
-            return (pkg == null ? "Off" : appLabel(pkg)) + "  ›";
-        }, this::chooseFreeTv));
-        home.add(SettingsPanel.action("Account badge", "Google hides your name from other apps, so pick a letter",
-                () -> store.accountLetter.isEmpty() ? "Icon" : store.accountLetter,
-                () -> askName("Letter for the account badge (empty for an icon)", "", false, name -> {
-                    String l = name.trim();
-                    store.accountLetter = l.isEmpty() ? "" : l.substring(0, 1).toUpperCase();
-                    store.save();
-                    recreate();
-                })));
         home.add(SettingsPanel.toggle("Focus sounds", "A soft tick as you move", () -> store.sounds, () -> {
             store.sounds = !store.sounds;
             store.save();

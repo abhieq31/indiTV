@@ -1,0 +1,107 @@
+plugins {
+    id "com.android.application" version "8.7.3"
+}
+
+def versionCodeProp = (findProperty("versionCode") ?: "100") as int
+def versionNameProp = (findProperty("versionName") ?: "1.0").toString()
+
+android {
+    namespace "tv.inditv.home"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "tv.inditv.home"
+        minSdk 26
+        targetSdk 34
+        versionCode versionCodeProp
+        versionName versionNameProp
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    buildFeatures {
+        buildConfig false
+        aidl true
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+
+    signingConfigs {
+        release {
+            def ks = findProperty("keystore") ?: "inditv.keystore"
+            def pass = (findProperty("ksPass") ?: System.getenv("KS_PASS") ?: "inditv-local").toString()
+            if (file(ks).exists()) {
+                storeFile file(ks)
+                storePassword pass
+                keyAlias "inditv"
+                keyPassword pass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile "AndroidManifest.xml"
+            java.srcDirs = ["src", "${buildDir}/generated/buildkey"]
+            res.srcDirs = ["res"]
+            assets.srcDirs = ["assets"]
+            aidl.srcDirs = ["aidl"]
+        }
+        test {
+            java.srcDirs = ["test"]
+        }
+    }
+
+    applicationVariants.configureEach { variant ->
+        variant.outputs.configureEach {
+            outputFileName = "inditv.apk"
+        }
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+def tmdbKey = (findProperty("tmdbKey") ?: System.getenv("TMDB_KEY") ?: "")
+        .toString()
+        .replaceAll("[^A-Za-z0-9._-]", "")
+
+tasks.register("generateBuildKey") {
+    def out = layout.buildDirectory.file("generated/buildkey/tv/inditv/home/BuildKey.java")
+    inputs.property("tmdb", tmdbKey)
+    outputs.file(out)
+    doLast {
+        def f = out.get().asFile
+        f.parentFile.mkdirs()
+        f.setText("""package tv.inditv.home;
+
+final class BuildKey {
+    static final String TMDB = "${tmdbKey}";
+
+    private BuildKey() { }
+}
+""", "UTF-8")
+    }
+}
+
+tasks.named("preBuild").configure { dependsOn("generateBuildKey") }
+
+dependencies {
+    testImplementation "junit:junit:4.13.2"
+}

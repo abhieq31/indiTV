@@ -11,11 +11,11 @@ import android.widget.Toast;
 import java.util.Calendar;
 
 /**
- * The daily automatic moments in {@link Family#AUTO}: the 7 PM aarti, the 8:30 PM switch to Tata
+ * The daily automatic moments in {@link Family#AUTO}: the sunset aarti, the 8:30 PM switch to Tata
  * Play, and the optional morning Hanuman Chalisa. Each is an inexact alarm (within a minute, no
- * special permission). When it goes off and the TV screen is on, indiTV opens it over whatever is
- * playing; if the TV is in standby nothing happens. indiTV's Home-button service lets it start
- * the video from the background.
+ * special permission). When it goes off, indiTV opens it only if the TV is on and indiTV itself
+ * is on screen (Home or Darshan). Anything else someone is watching is left alone. If the TV is
+ * in standby, nothing happens.
  */
 final class Schedule {
 

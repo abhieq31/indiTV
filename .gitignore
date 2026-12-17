@@ -1,6 +1,9 @@
 build/
+.gradle/
 *.keystore
 *.jks
 *.apk
 local.properties
 .DS_Store
+.idea/
+*.iml
